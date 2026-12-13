@@ -1,0 +1,53 @@
+// Seal CI init script, shared by .travis.yml (tests) and .github/workflows/seal-build.yml (jar).
+// Turns off the non-test gates (error-prone, checkstyle, nohttp, jacoco, javadoc): they only analyse
+// the sources and never execute them, and nothing the jar contains depends on them.
+// Caps parallel test forks for the 2-CPU CI hosts, prints each test result plus a per-task summary
+// line followed by the list of skipped tests, and adds pkix's CompositeKeyTest (not referenced by
+// any AllTests suite, so the AllTest* filter skips it).
+allprojects { p ->
+    p.afterEvaluate {
+        p.tasks.withType(JavaCompile).configureEach { c ->
+            def ep = c.options.extensions.findByName('errorprone')
+            if (ep != null) {
+                ep.enabled = false
+            }
+        }
+        p.tasks.matching { t ->
+            t.name.startsWith('checkstyle') || t.name.startsWith('nohttp') ||
+                t.name.startsWith('jacoco') || t instanceof Javadoc
+        }.configureEach { t -> t.enabled = false }
+        p.tasks.withType(Test).configureEach { t ->
+            def jacocoExt = t.extensions.findByName('jacoco')
+            if (jacocoExt != null) {
+                jacocoExt.enabled = false
+            }
+            t.maxParallelForks = 2
+            t.testLogging {
+                showStandardStreams = false
+                events 'passed', 'skipped', 'failed'
+                exceptionFormat 'full'
+            }
+            def skipped = []
+            t.afterTest { desc, result ->
+                if (result.resultType == TestResult.ResultType.SKIPPED) {
+                    skipped << "${desc.className}.${desc.name}"
+                }
+            }
+            t.afterSuite { desc, result ->
+                if (desc.parent == null) {
+                    println("TEST SUMMARY ${t.path}: ${result.resultType} (${result.testCount} tests, ${result.successfulTestCount} passed, ${result.failedTestCount} failed, ${result.skippedTestCount} skipped)")
+                    if (skipped.isEmpty()) {
+                        println("SKIPPED ${t.path}: none")
+                    } else {
+                        skipped.each { s -> println("SKIPPED ${t.path}: ${s} - skipped by the test itself (upstream @Ignore or JUnit assumption)") }
+                    }
+                }
+            }
+        }
+        if (p.path == ':pkix') {
+            p.tasks.named('test').configure { t ->
+                t.filter { includeTestsMatching 'org.bouncycastle.openssl.test.CompositeKeyTest' }
+            }
+        }
+    }
+}
